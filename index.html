@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Process Validation Game</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+        html, body { height: 100%; margin: 0; }
+        body { background: linear-gradient(180deg, #7ecfff 0%, #e8f1ff 100%); color: #1e2a3a; font-family: system-ui; }
+        #wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; }
+        .hud { width: 600px; display:flex; justify-content:space-between; font-weight:600; margin-bottom:8px; font-size:20px; }
+        canvas { background: transparent; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,.18); display:block; }
+        .desc { font-size:14px;opacity:.8;margin-top:8px;text-align:center; }
+    </style>
+</head>
+<body>
+<div id="wrap">
+    <div class="hud">
+        <span id="score">Tickets: 0</span>
+        <span id="lives">Lives: 5</span>
+        <span id="status">Status: RUNNING</span>
+    </div>
+    <canvas id="game" width="1100" height="600"></canvas>
+    <div class="desc">
+        ←/→ or A/D to move, Space/W/↑ to jump. Collect all tickets, pass validation, avoid bugs, and reach approval!
+    </div>
+</div>
+<script>
+    (() => {
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height, TILE = 45;
+
+      // Level: 24x12 tiles
+      const level = {
+        width: 24, height: 12,
+        tiles: new Array(24*12).fill(0)
+      };
+      function idx(x,y){ return y*level.width + x; }
+      // Wall-like ground
+      for(let x=0;x<level.width;x++)
+        for(let y=10;y<level.height;y++) level.tiles[idx(x,y)] = 1;
+      // Platforms
+      [[2,8,4],[7,7,3],[12,6,4],[18,8,3],[20,5,2],[15,4,3]].forEach(([x,y,w])=>{
+        for(let i=0;i<w;i++) level.tiles[idx(x+i,y)] = 1;
+      });
+      // Validation Gate
+      level.tiles[idx(20,9)] = 5;
+      // Approval Flag
+      level.tiles[idx(22,4)] = 2;
+      // Tickets
+      [3,8,13,18,21].forEach(x=>level.tiles[idx(x,9)] = 3);
+      [5,10,16,19].forEach(x=>level.tiles[idx(x,7)] = 3);
+      [14,21].forEach(x=>level.tiles[idx(x,5)] = 3);
+      // Powerup
+      level.tiles[idx(17,4)] = 4;
+
+      // Bugs
+      const bugs = [
+        {x:TILE*6, y:TILE*9, w:50, h:15, dir:1, min:TILE*6, max:TILE*10, speed:1.2},
+        {x:TILE*13, y:TILE*7, w:15, h:15, dir:-1, min:TILE*10, max:TILE*14, speed:1.1},
+        {x:TILE*19, y:TILE*8, w:15, h:15, dir:1, min:TILE*18, max:TILE*21, speed:1.3}
+      ];
+
+      // Entities
+      const player = { x: TILE*1.0, y: TILE*5, w:32, h:38, vx:0, vy:0, onGround:false, lives:5, tickets:0, extraJump:false, validated:false, inv:0 };
+      const keys = {};
+      addEventListener("keydown",e=>{
+        if(["ArrowLeft","KeyA"].includes(e.code)) keys.left=true;
+        if(["ArrowRight","KeyD"].includes(e.code)) keys.right=true;
+        if(["Space","ArrowUp","KeyW"].includes(e.code)) keys.jump=true;
+      });
+      addEventListener("keyup",e=>{
+        if(["ArrowLeft","KeyA"].includes(e.code)) keys.left=false;
+        if(["ArrowRight","KeyD"].includes(e.code)) keys.right=false;
+        if(["Space","ArrowUp","KeyW"].includes(e.code)) keys.jump=false;
+      });
+
+      // Physics
+      const GRAV=0.5, MAX_FALL=10, ACCEL=6, MAX_RUN=2, FRICTION=0.3, JUMP_V=-10;
+      let gameOver=false, won=false;
+
+      function getTile(tx,ty){
+        if(tx<0||ty<0||tx>=level.width||ty>=level.height) return 1;
+        return level.tiles[idx(tx,ty)];
+      }
+      function isSolid(t){ return t===1||t===5; }
+
+      function update(){
+        if(gameOver||won) return;
+        // Move
+        if(keys.left) player.vx -= ACCEL;
+        if(keys.right) player.vx += ACCEL;
+        player.vx = Math.max(-MAX_RUN, Math.min(MAX_RUN, player.vx));
+        if(!keys.left && !keys.right) player.vx *= FRICTION;
+        // Jump
+        if(keys.jump){
+          if(player.onGround){
+            player.vy = JUMP_V;
+            player.onGround = false;
+          } else if(player.extraJump && player.vy > -2){
+            player.vy = JUMP_V*0.9;
+            player.extraJump = false;
+          }
+        }
+        // Gravity
+        player.vy = Math.min(player.vy + GRAV, MAX_FALL);
+
+        // Collision
+        let nx = player.x + player.vx, ny = player.y + player.vy;
+        // Horizontal
+        let left = Math.floor((nx-player.w/2)/TILE), right = Math.floor((nx+player.w/2)/TILE);
+        let top = Math.floor(player.y/TILE), bottom = Math.floor((player.y+player.h)/TILE);
+        for(let tx=left;tx<=right;tx++)
+          for(let ty=top;ty<=bottom;ty++)
+            if(isSolid(getTile(tx,ty))) { nx = player.x; player.vx=0; }
+        // Vertical
+        left = Math.floor((nx-player.w/2)/TILE); right = Math.floor((nx+player.w/2)/TILE);
+        top = Math.floor(ny/TILE); bottom = Math.floor((ny+player.h)/TILE);
+        player.onGround = false;
+        for(let tx=left;tx<=right;tx++)
+          for(let ty=top;ty<=bottom;ty++)
+            if(isSolid(getTile(tx,ty))) {
+              if(player.vy>0) player.onGround=true;
+              ny = player.y; player.vy=0;
+            }
+        player.x = nx; player.y = ny;
+
+        // Interactions
+        let tx = Math.floor((player.x)/TILE), ty = Math.floor((player.y+player.h/2)/TILE);
+        let t = getTile(tx,ty);
+        if(t===3){ level.tiles[idx(tx,ty)]=0; player.tickets++; sfxPing(); }
+        if(t===4){ level.tiles[idx(tx,ty)]=0; player.extraJump=true; player.inv=60; sfxPing(); }
+        if(t===5 && player.tickets>=9 && !player.validated){
+          level.tiles[idx(tx,ty)]=0; player.validated=true; sfxPing();
+          document.getElementById("status").textContent="Status: VALIDATED";
+        }
+        if(t===2 && player.validated && !won && !gameOver && !player.onGround){
+          won=true; document.getElementById("status").textContent="Status: APPROVED";
+        }
+        if(player.inv>0) player.inv--;
+        for(const bug of bugs){
+          if(
+            player.x+player.w/2 > bug.x-bug.w/2 &&
+            player.x-player.w/2 < bug.x+bug.w/2 &&
+            player.y+player.h > bug.y &&
+            player.y < bug.y+bug.h
+          ){
+            if(player.inv<=0){
+              player.lives--;
+              player.inv=40;
+              sfxPing();
+              if(player.lives<=0){
+                gameOver=true;
+                document.getElementById("status").textContent="Status: GAME OVER";
+              }
+            }
+          }
+        }
+        document.getElementById("score").textContent="Tickets: "+player.tickets;
+        document.getElementById("lives").textContent="Lives: "+player.lives;
+      }
+
+      function updateBugs(){
+        for(const bug of bugs){
+          bug.x += bug.dir * bug.speed;
+          if(bug.x < bug.min){ bug.x = bug.min; bug.dir = 1; }
+          if(bug.x > bug.max){ bug.x = bug.max; bug.dir = -1; }
+        }
+      }
+
+      // SFX
+      let audioCtx=null;
+      function sfxPing(){
+        try{
+          if(!audioCtx) audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+          const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+          o.frequency.value=880;o.type="triangle";
+          g.gain.setValueAtTime(0.0001,audioCtx.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.2,audioCtx.currentTime+0.01);
+          g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+0.15);
+          o.connect(g).connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+0.16);
+        }catch{}
+      }
+
+      // Draw clouds
+      function drawCloud(x, y, scale=1){
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = "#fff";
+        ctx.beginPath();
+        ctx.arc(x, y, 30*scale, Math.PI*0.5, Math.PI*1.5);
+        ctx.arc(x+40*scale, y-20*scale, 30*scale, Math.PI*1, Math.PI*2);
+        ctx.arc(x+80*scale, y, 30*scale, Math.PI*1.5, Math.PI*0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.restore();
+      }
+
+      // Draw wall base
+      function drawWall(x, y){
+        ctx.save();
+        ctx.fillStyle = "#b97a57";
+        ctx.fillRect(x, y, TILE, TILE);
+        ctx.strokeStyle = "#7a4a2f";
+        ctx.lineWidth = 2;
+        for(let i=0;i<2;i++){
+          ctx.beginPath();
+          ctx.moveTo(x, y+TILE/2*i);
+          ctx.lineTo(x+TILE, y+TILE/2*i);
+          ctx.stroke();
+        }
+        for(let i=0;i<3;i++){
+          ctx.beginPath();
+          ctx.moveTo(x+TILE/3*i, y);
+          ctx.lineTo(x+TILE/3*i, y+TILE);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Draw
+      function draw(){
+        ctx.clearRect(0,0,W,H);
+
+        // Animated clouds
+        let t = Date.now()/800;
+        drawCloud(120+t%80,80,1.1);
+        drawCloud(400+(t*1.5)%120,60,0.8);
+        drawCloud(800+(t*2)%100,100,1.2);
+
+        ctx.font = `${Math.floor(TILE*0.9)}px system-ui`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        // Tiles
+        for(let y=0;y<level.height;y++) for(let x=0;x<level.width;x++){
+          let t=getTile(x,y), X=x*TILE+((W-TILE*level.width)/2), Y=y*TILE+((H-TILE*level.height)/2);
+          if(t===1){ drawWall(X,Y); }
+          if(t===2){ ctx.fillText("🏁",X+TILE/2,Y+TILE/2); }
+          if(t===3){ ctx.fillText("🟡",X+TILE/2,Y+TILE/2); }
+          if(t===4){ ctx.fillText("🟢",X+TILE/2,Y+TILE/2); }
+          if(t===5){ ctx.fillText("🛡️",X+TILE/2,Y+TILE/2); }
+        }
+        // Bugs
+        for(const bug of bugs){
+          ctx.save();
+          ctx.globalAlpha = 0.9;
+          ctx.font = `${Math.floor(TILE*0.9)}px system-ui`;
+          let X = bug.x+((W-TILE*level.width)/2), Y = bug.y+((H-TILE*level.height)/2);
+          ctx.fillText("🪲",X,Y+TILE/2);
+          ctx.restore();
+        }
+        // Player
+        ctx.save();
+        ctx.globalAlpha = player.inv>0 ? 0.5 : 1;
+        ctx.font = `${Math.floor(TILE*0.95)}px system-ui`;
+        let px = player.x+((W-TILE*level.width)/2), py = player.y+((H-TILE*level.height)/2);
+        ctx.fillText("🧑‍💻",px,py+player.h/2);
+        ctx.restore();
+        // Overlay
+        if(gameOver) overlayText("Game Over! Reload to try again.");
+        if(won) overlayText("Process Approved!");
+      }
+      function overlayText(text){
+        ctx.save();
+        ctx.fillStyle="rgba(0,0,0,.55)";
+        ctx.fillRect(W/2-180,H/2-32,360,64);
+        ctx.fillStyle="#fff";ctx.font="24px system-ui";ctx.textAlign="center";
+        ctx.fillText(text,W/2,H/2+12);
+        ctx.restore();
+      }
+
+      function loop(){
+        update();
+        updateBugs();
+        draw();
+        requestAnimationFrame(loop);
+      }
+      loop();
+    })();
+</script>
+</body>
+</html>
